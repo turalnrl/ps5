@@ -1,0 +1,19 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Alətlər
+        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
+      - name: SDK
+        run: |
+          wget https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
+          sudo unzip -d /opt ps5-payload-sdk.zip
+      - name: Yığ
+        run: /opt/ps5-payload-sdk/bin/prospero-clang -o brauzer.elf main.c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brauzer
+          path: brauzer.elf
