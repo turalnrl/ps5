@@ -12,7 +12,7 @@ jobs:
           wget https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
           sudo unzip -d /opt ps5-payload-sdk.zip
       - name: Yığ
-        run: /opt/ps5-payload-sdk/bin/prospero-clang -o brauzer.elf main.c
+        run: /opt/ps5-payload-sdk/bin/prospero-clang -Wall -o brauzer.elf main.c
       - uses: actions/upload-artifact@v4
         with:
           name: brauzer
