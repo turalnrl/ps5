@@ -1,8 +1,15 @@
 {
+  "name": "My games",
   "packages": [
     {
-      "name": "1",
-      "url": "https://romshq.com/"
+      "titleId": "ABCD12345",
+      "title": "game",
+      "version": "1.00",
+      "downloadLinks": [
+        {
+          "url": "https://edge01.fetchio.cc/f/j974CvvJb3EFHa_LkHxUOdqg9cltPioZ1XaNcnrwKcdHPye7wX0w7hD_Ko0Y2z77-lSIW5n0w2SygpXbsYvnGX0gfznaZP5sgLoVK6MGje1axtnTMV496lF-RLhpiyC-ZrZhNQy3moybeZzBFdfUCOiDvJFhncBOiaVjsk5nx6sVivYmFWZsQckeeOdW-DuhSrObh4E8FAxO7eXoCjZ8R9l-gq56gEJ2y9PYCeHvLid_eD9a2oGRZYXqqLTllX0NWLqZpnq5afQ6bG1A18t_44bCE5aaKzr7eC6kmh27eotFJ-bWWFguxo2UuXX7ozlJm2oFex_1TweL07Hha49xhn2sC-ZxKR_X788U-44z3sZOfShd5ImqbuOOm2qG8mgclaaUYSvXOOJofCnr1VsN8G-vbw6HTu74ZSqu5XKBOxCRjQ_vdy47zrhd73ayNm9teHr8q06oycrL11IYhpI-ctZhivHVlVpCS-Ps02_rUU_vU3Zzsr-FB23JsezWjRIAzxfn10NZuk6IykoFBmL0xZTIhV2ncudifFatZ5w8GJruLCUDM_jOFLvV821CWYiL9e9zpmfJOwfg0jokseCOcT0UUm1rT5O_Y-fPFy5Jbgj_s_UZUokbLwW2fHl7HbCv?sig=vN_MAtVqsQa8Q3zcshG5ORWrIm94zAdGYhRm4nzDghI&v=2&sp=0&cn=0&ex=1798351110&im=all&sig2=HguwYV4XCcmTneTLKFft4Qn-Z8zDk9Wb6su-l0R4zAA"
+        }
+      ]
     }
   ]
 }
