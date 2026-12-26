@@ -11,6 +11,7 @@
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define PORT 8090
@@ -33,21 +34,29 @@ static void notify(const char *msg) {
   sceKernelSendNotificationRequest(0, &n, sizeof(n), 0);
 }
 
+#define CSS "<meta charset=utf-8><meta name=viewport content='width=device-width'>" \
+  "<style>body{background:#0f1420;color:#eef;font:22px sans-serif;max-width:800px;margin:auto;padding:24px}" \
+  "h2{color:#6cf}form{display:flex;margin:12px 0}input{flex:1;font-size:22px;padding:14px;border:0;border-radius:10px;background:#222b40;color:#fff}" \
+  "button,.k{font-size:22px;padding:14px 24px;margin-left:10px;border:0;border-radius:10px;background:#2a6df4;color:#fff;text-decoration:none}" \
+  ".k{display:inline-block;margin:8px 8px 8px 0;background:#222b40}progress{width:100%;height:28px}" \
+  ":focus{outline:4px solid #fc3}</style>"
+
 static const char *PAGE =
-  "<!doctype html><meta charset=utf-8>"
-  "<meta name=viewport content='width=device-width'>"
+  "<!doctype html>" CSS
   "<h2>Brauzer</h2>"
+  "<p><button onclick=\"var e=document.documentElement,f=e.requestFullscreen||e.webkitRequestFullscreen;"
+  "if(f)f.call(e);else this.textContent='Tam ekran desteklenmir'\">Tam ekran</button></p>"
   "<form onsubmit=\"var u=this.u.value.trim();"
   "location.href=/^https?:/i.test(u)?u:'https://'+u;return false\">"
   "<input name=u size=40 placeholder='sayt.com'> <button>Ac</button></form>"
   "<form action=https://www.google.com/search>"
   "<input name=q size=40 placeholder='Google axtaris'> <button>Axtar</button></form>"
-  "<p><a href=https://www.google.com>Google</a> | "
-  "<a href=https://www.youtube.com>YouTube</a> | "
-  "<a href=https://github.com>GitHub</a></p>"
+  "<p><a href=https://www.google.com class=k>Google</a>"
+  "<a href=https://www.youtube.com class=k>YouTube</a>"
+  "<a href=https://github.com class=k>GitHub</a></p>"
   "<h2>Endirici</h2><form action=/get>"
   "<input name=url size=40 placeholder='https://...'> <button>Endir</button></form>"
-  "<p><a href=/status>Endirme gedisati</a></p>";
+  "<p><a class=k href=/status>Endirme gedisati</a></p>";
 
 static void send_fmt(int fd, const char *fmt, ...) {
   char buf[4096];
@@ -64,7 +73,12 @@ static void send_fmt(int fd, const char *fmt, ...) {
 }
 
 static void reply(int c, const char *body) {
-  send_fmt(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n%s", body);
+  send_fmt(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n");
+  for (size_t i = 0, n = strlen(body); i < n;) {
+    ssize_t w = write(c, body + i, n - i);
+    if (w <= 0) return;
+    i += w;
+  }
 }
 
 static void url_decode(char *s) {
@@ -90,15 +104,28 @@ int sceHttp2SendRequest(int, const void *, size_t);
 int sceHttp2GetStatusCode(int, int *);
 int sceHttp2ReadData(int, void *, size_t);
 
+int sceHttp2AddRequestHeader(int, const char *, const char *, uint32_t);
 int sceHttp2GetResponseContentLength(int, int *, uint64_t *);
 
 static int tmpl = -1;
 
 /* iki thread arasinda paylasilan veziyyet */
-enum { BOS, GEDIR, HAZIR, XETA, LEGV };
-static atomic_int state = BOS, cancel_req = 0;
+enum { BOS, GEDIR, HAZIR, XETA, LEGV, DURDU };
+static atomic_int state = BOS, cancel_req = 0, pause_req = 0;
 static atomic_llong done_bytes = 0, total_bytes = 0, started = 0;
 static char job_url[2048];
+#define LAST DIR_OUT "/.son" /* son link: restartdan sonra davam ucun */
+
+static void save_text(const char *path, const char *text) {
+  FILE *f = fopen(path, "w");
+  if (f) { fputs(text, f); fclose(f); }
+}
+
+static void load_text(const char *path, char *out, int size) {
+  out[0] = 0;
+  FILE *f = fopen(path, "r");
+  if (f) { if (!fgets(out, size, f)) out[0] = 0; fclose(f); }
+}
 
 static void http_init(void) {
   sceNetInit();
@@ -121,66 +148,104 @@ static void file_name(const char *url, char *out, size_t size) {
   snprintf(out, size, "%.200s", (*name && *name != '.') ? name : "fayl.bin");
 }
 
-/* http:// ve https://. Qaytarir: 0 ugurlu, -1 xeta */
-static int download(const char *url) {
+/* Bir cehd. Qaytarir: 0 hazir, 1 yeniden cehd etmek olar, -1 xeta */
+static int download_once(const char *url) {
   if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
-  int req = sceHttp2CreateRequestWithURL(tmpl, "GET", url, 0);
-  if (req < 0) return -1;
+  char name[256], file[512], part[520], meta[530], old[2048];
+  file_name(url, name, sizeof(name));
+  snprintf(file, sizeof(file), "%s/%s", DIR_OUT, name);
+  snprintf(part, sizeof(part), "%s.part", file);
+  snprintf(meta, sizeof(meta), "%s.url", part);
 
+  /* yalniz eyni linkin yarimciq fayli davam etdirilir */
+  long long have = 0;
+  struct stat sb;
+  load_text(meta, old, sizeof(old));
+  if (!strcmp(old, url) && !stat(part, &sb)) have = sb.st_size;
+
+  int req = sceHttp2CreateRequestWithURL(tmpl, "GET", url, 0);
+  if (req < 0) return 1;
+  if (have) {
+    char range[64];
+    snprintf(range, sizeof(range), "bytes=%lld-", have);
+    sceHttp2AddRequestHeader(req, "Range", range, 0);
+  }
   int status = 0;
-  if (sceHttp2SendRequest(req, NULL, 0) ||
-      sceHttp2GetStatusCode(req, &status) || status != 200) {
+  if (sceHttp2SendRequest(req, NULL, 0) || sceHttp2GetStatusCode(req, &status)) {
+    sceHttp2DeleteRequest(req);
+    return 1;
+  }
+  if (status != 200 && status != 206) {
     char m[64];
     snprintf(m, sizeof(m), "Server cavabi: %d", status);
     notify(m);
     sceHttp2DeleteRequest(req);
-    return -1;
+    if (status == 416) { remove(part); return 1; } /* bastan basla */
+    return status >= 500 ? 1 : -1;
   }
-
-  char name[256], file[512], part[520];
-  file_name(url, name, sizeof(name));
-  snprintf(file, sizeof(file), "%s/%s", DIR_OUT, name);
-  snprintf(part, sizeof(part), "%s.part", file);
-  FILE *out = fopen(part, "wb");
-  if (!out) { sceHttp2DeleteRequest(req); return -1; }
+  if (status == 200) have = 0; /* server davami desteklemir */
 
   int res = -1;
   uint64_t len = 0;
+  total_bytes = 0;
   if (!sceHttp2GetResponseContentLength(req, &res, &len) && res == 0)
-    total_bytes = (long long)len;
+    total_bytes = have + (long long)len;
+
+  save_text(meta, url);
+  FILE *out = fopen(part, have ? "ab" : "wb");
+  if (!out) { sceHttp2DeleteRequest(req); return -1; }
 
   static char buf[64 * 1024];
-  long long got = 0;
-  int r, ok = 1;
+  long long got = have;
+  done_bytes = got;
+  int r, result = 0;
   while ((r = sceHttp2ReadData(req, buf, sizeof(buf))) > 0) {
-    if (fwrite(buf, 1, r, out) != (size_t)r) { ok = 0; break; }
+    if (fwrite(buf, 1, r, out) != (size_t)r) { result = -1; break; }
     got += r;
     done_bytes = got;
-    if (cancel_req) { ok = 0; break; }
+    if (cancel_req || pause_req) { result = -1; break; }
   }
-  if (r < 0) ok = 0;
-  if (total_bytes > 0 && got != total_bytes) ok = 0;
-  if (fclose(out)) ok = 0;
+  if (!result && (r < 0 || (total_bytes > 0 && got < total_bytes))) result = 1;
+  if (fclose(out)) result = -1;
   sceHttp2DeleteRequest(req);
-  if (ok && rename(part, file)) ok = 0;
-  if (!ok) remove(part);
-  return ok ? 0 : -1;
+  if (!result && rename(part, file)) result = -1;
+  if (!result || cancel_req) { remove(meta); if (cancel_req) remove(part); }
+  return result;
+}
+
+/* baglanti kesilse 10 defeye qeder ozu davam edir */
+static int download(const char *url) {
+  int tries = 0;
+  for (;;) {
+    long long before = done_bytes;
+    int r = download_once(url);
+    if (r <= 0) return r;
+    if (done_bytes > before) tries = 0;
+    if (++tries > 10) return -1;
+    notify("Baglanti kesildi, yeniden cehd edilir");
+    for (int i = 0; i < 5; i++) {
+      if (cancel_req || pause_req) return -1;
+      sleep(1);
+    }
+  }
 }
 
 static void *worker(void *arg) {
   (void)arg;
   notify("Endirme basladi");
   int err = download(job_url);
-  state = !err ? HAZIR : cancel_req ? LEGV : XETA;
+  state = !err ? HAZIR : cancel_req ? LEGV : pause_req ? DURDU : XETA;
   notify(!err ? "Endirildi: /data/downloads"
-              : cancel_req ? "Endirme legv edildi" : "Endirme alinmadi");
+              : cancel_req ? "Endirme legv edildi"
+              : pause_req ? "Endirme dayandirildi" : "Endirme alinmadi");
   return NULL;
 }
 
 static void start_download(const char *url) {
   if (state == GEDIR) return; /* bir defeye bir fayl */
   snprintf(job_url, sizeof(job_url), "%s", url);
-  done_bytes = 0; total_bytes = 0; cancel_req = 0;
+  done_bytes = 0; total_bytes = 0; cancel_req = 0; pause_req = 0;
+  save_text(LAST, job_url);
   started = time(NULL);
   state = GEDIR;
   pthread_t t;
@@ -191,26 +256,29 @@ static void start_download(const char *url) {
 static void status_page(int c) {
   int st = state;
   long long got = done_bytes, all = total_bytes;
-  long long sec = time(NULL) - started;
+  long long sec = time(NULL) - started; /* suret: bu sessiya */
   double mb = got / 1048576.0;
   send_fmt(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
-              "<!doctype html><meta name=viewport content='width=device-width'>%s",
+              "<!doctype html>" CSS "%s",
            st == GEDIR ? "<meta http-equiv=refresh content=2>" : "");
   if (st == GEDIR) {
     send_fmt(c, "<h2>Endirilir</h2>");
     if (all > 0)
-      send_fmt(c, "<progress max=100 value=%lld style='width:90%%'></progress>"
+      send_fmt(c, "<progress max=100 value=%lld ></progress>"
                   "<p>%lld%% - %.1f / %.1f MB</p>",
                got * 100 / all, got * 100 / all, mb, all / 1048576.0);
     else
       send_fmt(c, "<p>%.1f MB (umumi olcu bilinmir)</p>", mb);
-    send_fmt(c, "<p>Suret: %.1f MB/s</p><p><a href=/cancel>Legv et</a></p>",
+    send_fmt(c, "<p>Suret: %.1f MB/s</p><p><a class=k href=/pause>Dayandir</a><a class=k href=/cancel>Legv et</a></p>",
              sec > 0 ? mb / sec : 0.0);
   } else {
     send_fmt(c, "<h2>%s</h2>", st == HAZIR ? "Endirildi" : st == LEGV ? "Legv edildi"
-                              : st == XETA ? "Xeta bas verdi" : "Endirme yoxdur");
+                              : st == XETA ? "Xeta bas verdi"
+                              : st == DURDU ? "Dayandirilib" : "Endirme yoxdur");
+    if (st == DURDU || st == XETA || st == BOS)
+      send_fmt(c, "<p><a class=k href=/resume>Davam et</a></p>");
   }
-  send_fmt(c, "<p><a href=/>Ana sehife</a></p>");
+  send_fmt(c, "<p><a class=k href=/>Ana sehife</a></p>");
 }
 
 int main(void) {
@@ -241,6 +309,8 @@ int main(void) {
   for (;;) {
     int c = accept(srv, NULL, NULL);
     if (c < 0) continue;
+    struct timeval tv = {2, 0}; /* bos baglanti serveri ilisdirmesin */
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     char req[4096] = {0};
     if (read(c, req, sizeof(req) - 1) > 0) {
       if (!strncmp(req, "GET /get?url=", 13)) {
@@ -253,6 +323,22 @@ int main(void) {
         status_page(c);
       } else if (!strncmp(req, "GET /cancel", 11)) {
         cancel_req = 1;
+        if (state == DURDU || state == XETA) { /* yarimciq fayli sil */
+          char name[256], part[520], meta[530];
+          file_name(job_url, name, sizeof(name));
+          snprintf(part, sizeof(part), "%s/%s.part", DIR_OUT, name);
+          snprintf(meta, sizeof(meta), "%s.url", part);
+          remove(part); remove(meta); remove(LAST);
+          state = LEGV;
+        }
+        send_fmt(c, "HTTP/1.0 303 See Other\r\nLocation: /status\r\n\r\n");
+      } else if (!strncmp(req, "GET /pause", 10)) {
+        pause_req = 1;
+        send_fmt(c, "HTTP/1.0 303 See Other\r\nLocation: /status\r\n\r\n");
+      } else if (!strncmp(req, "GET /resume", 11)) {
+        char url[2048];
+        load_text(LAST, url, sizeof(url));
+        if (*url) start_download(url);
         send_fmt(c, "HTTP/1.0 303 See Other\r\nLocation: /status\r\n\r\n");
       } else reply(c, PAGE);
     }
