@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "revision": 4,
+  "onboardingRevision": 1,
+  "sources": [
+    {
+      "id": "Roms",
+      "name": "Games",
+      "description": "Games and DLCs from DLPSGAME in various formats",
+      "url": "https://romshq.com",
+      "defaultEnabled": true
+  ]
+}
