@@ -2,6 +2,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,8 +20,22 @@ static const char *PAGE =
   "<h2>Endirici</h2><form action=/get>"
   "<input name=url size=40 placeholder='http://...'> <button>Endir</button></form>";
 
+static void send_fmt(int fd, const char *fmt, ...) {
+  char buf[4096];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n >= (int)sizeof(buf)) n = sizeof(buf) - 1;
+  for (int i = 0; i < n;) {
+    ssize_t w = write(fd, buf + i, n - i);
+    if (w <= 0) return;
+    i += w;
+  }
+}
+
 static void reply(int c, const char *body) {
-  dprintf(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n%s", body);
+  send_fmt(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n%s", body);
 }
 
 static void url_decode(char *s) {
@@ -54,7 +69,7 @@ static int download(const char *url) {
   int bad = s < 0 || connect(s, ai->ai_addr, ai->ai_addrlen);
   freeaddrinfo(ai);
   if (bad) { if (s >= 0) close(s); return -1; }
-  dprintf(s, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", path, host);
+  send_fmt(s, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", path, host);
 
   const char *name = strrchr(path, '/') + 1;
   char file[512];
