@@ -14,6 +14,20 @@
 #define PORT 8080
 #define DIR_OUT "/data/downloads"
 
+typedef struct {
+  char reserved[45];
+  char message[3075];
+} notify_t;
+
+int sceKernelSendNotificationRequest(int, notify_t*, unsigned long, int);
+
+static void notify(const char *msg) {
+  notify_t n;
+  memset(&n, 0, sizeof(n));
+  snprintf(n.message, sizeof(n.message), "%s", msg);
+  sceKernelSendNotificationRequest(0, &n, sizeof(n), 0);
+}
+
 static const char *PAGE =
   "<!doctype html><meta charset=utf-8>"
   "<meta name=viewport content='width=device-width'>"
@@ -105,7 +119,11 @@ int main(void) {
   setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET; a.sin_port = htons(PORT);
-  if (bind(srv, (struct sockaddr *)&a, sizeof(a)) || listen(srv, 4)) return 1;
+  if (bind(srv, (struct sockaddr *)&a, sizeof(a)) || listen(srv, 4)) {
+    notify("Endirici: 8080 portu acilmadi");
+    return 1;
+  }
+  notify("Endirici isleyir: port 8080");
 
   for (;;) {
     int c = accept(srv, NULL, NULL);
