@@ -1,12 +1,14 @@
 #include <arpa/inet.h>
-#include <netdb.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -34,8 +36,18 @@ static void notify(const char *msg) {
 static const char *PAGE =
   "<!doctype html><meta charset=utf-8>"
   "<meta name=viewport content='width=device-width'>"
+  "<h2>Brauzer</h2>"
+  "<form onsubmit=\"var u=this.u.value.trim();"
+  "location.href=/^https?:/i.test(u)?u:'https://'+u;return false\">"
+  "<input name=u size=40 placeholder='sayt.com'> <button>Ac</button></form>"
+  "<form action=https://www.google.com/search>"
+  "<input name=q size=40 placeholder='Google axtaris'> <button>Axtar</button></form>"
+  "<p><a href=https://www.google.com>Google</a> | "
+  "<a href=https://www.youtube.com>YouTube</a> | "
+  "<a href=https://github.com>GitHub</a></p>"
   "<h2>Endirici</h2><form action=/get>"
-  "<input name=url size=40 placeholder='http://...'> <button>Endir</button></form>";
+  "<input name=url size=40 placeholder='https://...'> <button>Endir</button></form>"
+  "<p><a href=/status>Endirme gedisati</a></p>";
 
 static void send_fmt(int fd, const char *fmt, ...) {
   char buf[4096];
@@ -67,66 +79,153 @@ static void url_decode(char *s) {
   *o = 0;
 }
 
-/* Yalniz http://. Qaytarir: 0 ugurlu, -1 xeta */
+int sceNetInit(void);
+int sceNetPoolCreate(const char *, int, int);
+int sceSslInit(size_t);
+int sceHttp2Init(int, int, size_t, int);
+int sceHttp2CreateTemplate(int, const char *, int, int);
+int sceHttp2CreateRequestWithURL(int, const char *, const char *, uint64_t);
+int sceHttp2DeleteRequest(int);
+int sceHttp2SendRequest(int, const void *, size_t);
+int sceHttp2GetStatusCode(int, int *);
+int sceHttp2ReadData(int, void *, size_t);
+
+int sceHttp2GetResponseContentLength(int, int *, uint64_t *);
+
+static int tmpl = -1;
+
+/* iki thread arasinda paylasilan veziyyet */
+enum { BOS, GEDIR, HAZIR, XETA, LEGV };
+static atomic_int state = BOS, cancel_req = 0;
+static atomic_llong done_bytes = 0, total_bytes = 0, started = 0;
+static char job_url[2048];
+
+static void http_init(void) {
+  sceNetInit();
+  int pool = sceNetPoolCreate("endirici", 64 * 1024, 0);
+  int ssl = sceSslInit(512 * 1024);
+  int ctx = sceHttp2Init(pool, ssl, 512 * 1024, 1);
+  tmpl = sceHttp2CreateTemplate(ctx, "endirici/1.0", 3, 1);
+  if (tmpl < 0) notify("HTTP hazirlanmadi");
+}
+
+/* Linkin sonundan fayl adi; ? ve # hissesi atilir */
+static void file_name(const char *url, char *out, size_t size) {
+  char tmp[2048];
+  snprintf(tmp, sizeof(tmp), "%s", url);
+  tmp[strcspn(tmp, "?#")] = 0;
+  const char *p = strstr(tmp, "://");
+  p = p ? p + 3 : tmp;
+  const char *slash = strrchr(p, '/');
+  const char *name = slash ? slash + 1 : "";
+  snprintf(out, size, "%.200s", (*name && *name != '.') ? name : "fayl.bin");
+}
+
+/* http:// ve https://. Qaytarir: 0 ugurlu, -1 xeta */
 static int download(const char *url) {
-  char host[256], path[2048] = "/", port[8] = "80";
-  if (strncmp(url, "http://", 7) || strpbrk(url, "\r\n ")) return -1;
-  const char *p = url + 7, *slash = strchr(p, '/');
-  size_t n = slash ? (size_t)(slash - p) : strlen(p);
-  if (!n || n >= sizeof(host)) return -1;
-  memcpy(host, p, n); host[n] = 0;
-  if (slash) snprintf(path, sizeof(path), "%s", slash);
-  char *colon = strchr(host, ':');
-  if (colon) { *colon = 0; snprintf(port, sizeof(port), "%s", colon + 1); }
+  if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return -1;
+  int req = sceHttp2CreateRequestWithURL(tmpl, "GET", url, 0);
+  if (req < 0) return -1;
 
-  struct addrinfo hints = {0}, *ai;
-  hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host, port, &hints, &ai)) return -1;
-  int s = socket(ai->ai_family, ai->ai_socktype, 0);
-  int bad = s < 0 || connect(s, ai->ai_addr, ai->ai_addrlen);
-  freeaddrinfo(ai);
-  if (bad) { if (s >= 0) close(s); return -1; }
-  send_fmt(s, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", path, host);
-
-  const char *name = strrchr(path, '/') + 1;
-  char file[512];
-  snprintf(file, sizeof(file), "%s/%.200s", DIR_OUT,
-           (*name && *name != '.' && !strchr(name, '?')) ? name : "fayl.bin");
-
-  FILE *in = fdopen(s, "r");
-  char line[4096];
-  long long size = -1, got = 0;
   int status = 0;
-  if (fgets(line, sizeof(line), in)) sscanf(line, "%*s %d", &status);
-  while (fgets(line, sizeof(line), in) && strcmp(line, "\r\n"))
-    if (!strncasecmp(line, "Content-Length:", 15)) size = atoll(line + 15);
-  FILE *out = status == 200 ? fopen(file, "wb") : NULL;
-  if (!out) { fclose(in); return -1; }
-
-  size_t r;
-  int ok = 1;
-  while ((r = fread(line, 1, sizeof(line), in)) > 0) {
-    if (fwrite(line, 1, r, out) != r) { ok = 0; break; }
-    got += r;
+  if (sceHttp2SendRequest(req, NULL, 0) ||
+      sceHttp2GetStatusCode(req, &status) || status != 200) {
+    char m[64];
+    snprintf(m, sizeof(m), "Server cavabi: %d", status);
+    notify(m);
+    sceHttp2DeleteRequest(req);
+    return -1;
   }
-  if (ferror(in) || (size >= 0 && got != size)) ok = 0;
+
+  char name[256], file[512], part[520];
+  file_name(url, name, sizeof(name));
+  snprintf(file, sizeof(file), "%s/%s", DIR_OUT, name);
+  snprintf(part, sizeof(part), "%s.part", file);
+  FILE *out = fopen(part, "wb");
+  if (!out) { sceHttp2DeleteRequest(req); return -1; }
+
+  int res = -1;
+  uint64_t len = 0;
+  if (!sceHttp2GetResponseContentLength(req, &res, &len) && res == 0)
+    total_bytes = (long long)len;
+
+  static char buf[64 * 1024];
+  long long got = 0;
+  int r, ok = 1;
+  while ((r = sceHttp2ReadData(req, buf, sizeof(buf))) > 0) {
+    if (fwrite(buf, 1, r, out) != (size_t)r) { ok = 0; break; }
+    got += r;
+    done_bytes = got;
+    if (cancel_req) { ok = 0; break; }
+  }
+  if (r < 0) ok = 0;
+  if (total_bytes > 0 && got != total_bytes) ok = 0;
   if (fclose(out)) ok = 0;
-  fclose(in);
+  sceHttp2DeleteRequest(req);
+  if (ok && rename(part, file)) ok = 0;
+  if (!ok) remove(part);
   return ok ? 0 : -1;
+}
+
+static void *worker(void *arg) {
+  (void)arg;
+  notify("Endirme basladi");
+  int err = download(job_url);
+  state = !err ? HAZIR : cancel_req ? LEGV : XETA;
+  notify(!err ? "Endirildi: /data/downloads"
+              : cancel_req ? "Endirme legv edildi" : "Endirme alinmadi");
+  return NULL;
+}
+
+static void start_download(const char *url) {
+  if (state == GEDIR) return; /* bir defeye bir fayl */
+  snprintf(job_url, sizeof(job_url), "%s", url);
+  done_bytes = 0; total_bytes = 0; cancel_req = 0;
+  started = time(NULL);
+  state = GEDIR;
+  pthread_t t;
+  if (pthread_create(&t, NULL, worker, NULL)) state = XETA;
+  else pthread_detach(t);
+}
+
+static void status_page(int c) {
+  int st = state;
+  long long got = done_bytes, all = total_bytes;
+  long long sec = time(NULL) - started;
+  double mb = got / 1048576.0;
+  send_fmt(c, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+              "<!doctype html><meta name=viewport content='width=device-width'>%s",
+           st == GEDIR ? "<meta http-equiv=refresh content=2>" : "");
+  if (st == GEDIR) {
+    send_fmt(c, "<h2>Endirilir</h2>");
+    if (all > 0)
+      send_fmt(c, "<progress max=100 value=%lld style='width:90%%'></progress>"
+                  "<p>%lld%% - %.1f / %.1f MB</p>",
+               got * 100 / all, got * 100 / all, mb, all / 1048576.0);
+    else
+      send_fmt(c, "<p>%.1f MB (umumi olcu bilinmir)</p>", mb);
+    send_fmt(c, "<p>Suret: %.1f MB/s</p><p><a href=/cancel>Legv et</a></p>",
+             sec > 0 ? mb / sec : 0.0);
+  } else {
+    send_fmt(c, "<h2>%s</h2>", st == HAZIR ? "Endirildi" : st == LEGV ? "Legv edildi"
+                              : st == XETA ? "Xeta bas verdi" : "Endirme yoxdur");
+  }
+  send_fmt(c, "<p><a href=/>Ana sehife</a></p>");
 }
 
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   mkdir(DIR_OUT, 0777);
+  http_init();
   int srv = socket(AF_INET, SOCK_STREAM, 0), on = 1;
   setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET; a.sin_port = htons(PORT);
   if (bind(srv, (struct sockaddr *)&a, sizeof(a)) || listen(srv, 4)) {
-    notify("Endirici: 8080 portu acilmadi");
+    notify("Endirici: 8090 portu acilmadi");
     return 1;
   }
-  notify("Endirici isleyir: port 8080");
+  notify("Endirici isleyir: port 8090");
   sceUserServiceInitialize(0);
   if (sceSystemServiceLaunchWebBrowser("http://127.0.0.1:8090", NULL))
     notify("Brauzer acilmadi");
@@ -140,11 +239,13 @@ int main(void) {
         char *url = req + 13;
         url[strcspn(url, " &\r\n")] = 0;
         url_decode(url);
-        notify("Endirme basladi");
-        int err = download(url);
-        notify(err ? "Endirme alinmadi" : "Endirildi: /data/downloads");
-        reply(c, err ? "Xeta bas verdi. <a href=/>Geri</a>"
-                     : "Endirildi! <a href=/>Geri</a>");
+        start_download(url);
+        send_fmt(c, "HTTP/1.0 303 See Other\r\nLocation: /status\r\n\r\n");
+      } else if (!strncmp(req, "GET /status", 11)) {
+        status_page(c);
+      } else if (!strncmp(req, "GET /cancel", 11)) {
+        cancel_req = 1;
+        send_fmt(c, "HTTP/1.0 303 See Other\r\nLocation: /status\r\n\r\n");
       } else reply(c, PAGE);
     }
     close(c);
