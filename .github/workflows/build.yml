@@ -15,7 +15,11 @@ jobs:
           sudo make DESTDIR=/opt/ps5-payload-sdk install
       - name: Yığ
         run: /opt/ps5-payload-sdk/bin/prospero-clang -Wall -o brauzer.elf main.c -lSceSystemService -lSceUserService -lSceNet -lSceSsl -lSceHttp2
+      - name: PKG
+        run: bash pkg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: brauzer
-          path: brauzer.elf
+          path: |
+            brauzer.elf
+            pkgbuild/*.pkg
