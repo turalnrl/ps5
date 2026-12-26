@@ -220,14 +220,22 @@ int main(void) {
   int srv = socket(AF_INET, SOCK_STREAM, 0), on = 1;
   setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
   struct sockaddr_in a = {0};
-  a.sin_family = AF_INET; a.sin_port = htons(PORT);
-  if (bind(srv, (struct sockaddr *)&a, sizeof(a)) || listen(srv, 4)) {
-    notify("Endirici: 8090 portu acilmadi");
+  a.sin_family = AF_INET;
+  int port = PORT, bound = 0;
+  for (; port < PORT + 10; port++) { /* bos port axtar */
+    a.sin_port = htons(port);
+    if (!bind(srv, (struct sockaddr *)&a, sizeof(a))) { bound = 1; break; }
+  }
+  if (!bound || listen(srv, 4)) {
+    notify("Endirici: bos port tapilmadi");
     return 1;
   }
-  notify("Endirici isleyir: port 8090");
+  char msg[64], home[64];
+  snprintf(msg, sizeof(msg), "Endirici isleyir: port %d", port);
+  snprintf(home, sizeof(home), "http://127.0.0.1:%d", port);
+  notify(msg);
   sceUserServiceInitialize(0);
-  if (sceSystemServiceLaunchWebBrowser("http://127.0.0.1:8090", NULL))
+  if (sceSystemServiceLaunchWebBrowser(home, NULL))
     notify("Brauzer acilmadi");
 
   for (;;) {
