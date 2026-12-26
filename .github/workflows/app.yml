@@ -1,0 +1,13 @@
+name: app
+on: [push, workflow_dispatch]
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
+      - run: bash app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: pkgbuild/*.pkg
