@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define PORT 8080
+#define PORT 8090
 #define DIR_OUT "/data/downloads"
 
 typedef struct {
@@ -128,7 +128,7 @@ int main(void) {
   }
   notify("Endirici isleyir: port 8080");
   sceUserServiceInitialize(0);
-  if (sceSystemServiceLaunchWebBrowser("http://127.0.0.1:8080", NULL))
+  if (sceSystemServiceLaunchWebBrowser("http://127.0.0.1:8090", NULL))
     notify("Brauzer acilmadi");
 
   for (;;) {
