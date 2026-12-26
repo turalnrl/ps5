@@ -9,8 +9,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18
       - name: SDK
         run: |
-          wget https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
-          sudo unzip -d /opt ps5-payload-sdk.zip
+          git clone https://github.com/ps5-payload-dev/sdk
+          cd sdk
+          git checkout dfcd88c
+          sudo make DESTDIR=/opt/ps5-payload-sdk install
       - name: Yığ
         run: /opt/ps5-payload-sdk/bin/prospero-clang -Wall -o brauzer.elf main.c
       - uses: actions/upload-artifact@v4
