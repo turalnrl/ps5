@@ -21,6 +21,9 @@ typedef struct {
 
 int sceKernelSendNotificationRequest(int, notify_t*, unsigned long, int);
 
+int sceUserServiceInitialize(void *);
+int sceSystemServiceLaunchWebBrowser(const char *, void *);
+
 static void notify(const char *msg) {
   notify_t n;
   memset(&n, 0, sizeof(n));
@@ -124,6 +127,9 @@ int main(void) {
     return 1;
   }
   notify("Endirici isleyir: port 8080");
+  sceUserServiceInitialize(0);
+  if (sceSystemServiceLaunchWebBrowser("http://127.0.0.1:8080", NULL))
+    notify("Brauzer acilmadi");
 
   for (;;) {
     int c = accept(srv, NULL, NULL);
@@ -134,8 +140,11 @@ int main(void) {
         char *url = req + 13;
         url[strcspn(url, " &\r\n")] = 0;
         url_decode(url);
-        reply(c, download(url) ? "Xeta bas verdi. <a href=/>Geri</a>"
-                               : "Endirildi! <a href=/>Geri</a>");
+        notify("Endirme basladi");
+        int err = download(url);
+        notify(err ? "Endirme alinmadi" : "Endirildi: /data/downloads");
+        reply(c, err ? "Xeta bas verdi. <a href=/>Geri</a>"
+                     : "Endirildi! <a href=/>Geri</a>");
       } else reply(c, PAGE);
     }
     close(c);
